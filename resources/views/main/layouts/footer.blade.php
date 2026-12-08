@@ -515,15 +515,15 @@
                 if (typeof refreshCounts === "function") refreshCounts();
                 if (typeof refreshCartSidebar === "function") refreshCartSidebar();
 
-                // ✅ Optional UX feedback
+                // ✅ Optional UX feedback — stay on the same product page
                 let oldHtml = el.innerHTML;
                 el.innerHTML = '<i class="fas fa-check"></i> Added';
                 el.disabled = true;
 
-                // After add-to-cart from website, go to user dashboard
                 setTimeout(() => {
-                    window.location.href = "{{ route('dashboard.user') }}";
-                }, 800);
+                    el.innerHTML = oldHtml;
+                    el.disabled = false;
+                }, 1200);
             },
             error: function() {
                 alert("Something went wrong!");

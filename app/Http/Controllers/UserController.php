@@ -127,6 +127,7 @@ public function admingetData(Request $request)
         $userIds = $users->pluck('id');
         $packageTotals = Order::whereIn('tx_user_id', $userIds)
             ->whereIn('tx_type', ['topup', 'retopup'])
+            ->where('status', 1)
             ->groupBy('tx_user_id')
             ->selectRaw('tx_user_id, SUM(order_amount) as total')
             ->pluck('total', 'tx_user_id');
@@ -278,6 +279,7 @@ public function admingetData(Request $request)
                 // Package total
                 $totalPackage = Order::where('tx_user_id', $user->id)
                     ->whereIn('tx_type', ['topup', 'retopup'])
+                    ->where('status', 1)
                     ->sum('order_amount');
 
                 $row[] = number_format($totalPackage, 2);
@@ -805,6 +807,7 @@ public function admingetData(Request $request)
             if ($user->role === 'user') {
                 $orders = Order::where('tx_user_id', $user->id)
                     ->whereIn('tx_type', ['topup', 'retopup'])
+                    ->where('status', 1)
                     ->get();
                 $totalamount = $orders->sum('order_amount');
                 $packageAmount = company_info('currency', '$') . ' ' . number_format($totalamount, 2);

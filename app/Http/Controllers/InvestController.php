@@ -279,9 +279,6 @@ class InvestController extends Controller
 
         $this->processSelfIncome($receiver, $amount, $txType);
 
-        $this->processDirectSponsorIncome($receiver, $amount, $txType);
-
-
         return back()->with('success', 'Topup successful.');
     }
 
@@ -333,66 +330,6 @@ class InvestController extends Controller
             ]);
         }
     }
-
-    /**
-     * પેકેજની રકમના ૩૦% ડાયરેક્ટ સ્પોન્સર ઇન્કમ પ્રોસેસ કરવા માટેનું ફંક્શન
-     */
-    private function processDirectSponsorIncome($receiver, $packageAmount, $txType)
-    {
-
-
-        $sponsor = User::where('username', $receiver->sponsor_id)->where('status', 1)->first();
-        $source = 'direct';
-
-        if ($sponsor) {
-
-            // ૩. ઇન્કમ ગણતરી (૩૦%)
-            $calculatedIncome = ($packageAmount * 30) / 100;
-
-            // ૪. કેપિંગ વેલિડેશન
-            $amount = $this->validateAndApplyCapping($sponsor->id, $calculatedIncome, $source);
-
-            $directIncomeAmount = ($amount == -1) ? 0 : $amount;
-
-            if ($directIncomeAmount > 0) {
-                $sponsorWallet = UserWallet::firstOrNew(['u_code' => $sponsor->id]);
-                $openingBalance = $sponsorWallet->c1 ?? 0;
-                $closingBalance = $openingBalance + $directIncomeAmount;
-
-                $walletType = WalletType::where('wallet_column', 'c1')->first();
-                $incomeNameData = WalletType::where('slug', $source)->first();
-                $incomename = $incomeNameData->name ?? 'Direct Income';
-                // Credit Main Wallet + Reference/Direct income column from WalletType
-                $incomeColumn = $incomeNameData->wallet_column ?? 'c16';
-
-                $sponsorWallet->c1 = ($sponsorWallet->c1 ?? 0) + $directIncomeAmount;
-                $sponsorWallet->{$incomeColumn} = ($sponsorWallet->{$incomeColumn} ?? 0) + $directIncomeAmount;
-                $sponsorWallet->save();
-
-                // ૫. ટ્રાન્ઝેક્શન એન્ટ્રી
-                Transaction::create([
-                    'u_code'         => $sponsor->id,
-                    'tx_u_code'      => $receiver->id,
-                    'tx_type'        => 'income',
-                    'debit_credit'   => 'credit',
-                    'source'         => 'direct',
-                    'wallet_type'    => $walletType->name ?? 'Main Wallet',
-                    'amount'         => $directIncomeAmount,
-                    'open_wallet'    => $openingBalance,
-                    'closing_wallet' => $closingBalance,
-                    'date'           => now(),
-                    'status'         => 1,
-                    'remark'         => "30% $incomename from " . ucfirst($txType) . " of user " . $receiver->username . " (Amount: $packageAmount) on " . now(),
-                    'added_on'       => now(),
-                ]);
-
-                Log::info("✅ Direct Income Processed: Sponsor {$sponsor->username} received income from {$receiver->username}.");
-            }
-        } else {
-            Log::error("❌ Direct Income Failed: Sponsor not found or inactive for receiver {$receiver->username}");
-        }
-    }
-
 
     private function validateAndApplyCapping($userId, $incomingAmount, $source)
     {

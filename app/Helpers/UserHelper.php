@@ -247,7 +247,8 @@ class UserHelper
 
     if (empty($teamUsers)) return 0;
 
-    return (int) Order::whereIn('u_code', $teamUsers)
+    // Match matching:closing / allTeamBusinessVolumesByType (tx_user_id).
+    return (int) Order::whereIn('tx_user_id', $teamUsers)
         ->where('tx_type', $txType)
         ->where('status', 1)
         ->sum('order_bv');
@@ -268,16 +269,22 @@ class UserHelper
 public static function allTeamBusinessVolumesByType(string $txType): array
 {
     // Own BV per user, kept in hundredths so repeated additions stay exact.
+    // Use tx_user_id (same key as dashboard pair matching) so closing and
+    // card amounts stay aligned.
     $own = [];
     $rows = Order::where('tx_type', $txType)
         ->where('status', 1)
-        ->groupBy('u_code')
-        ->selectRaw('u_code, SUM(order_bv) AS bv')
+        ->whereNotNull('tx_user_id')
+        ->groupBy('tx_user_id')
+        ->selectRaw('tx_user_id AS uid, SUM(order_bv) AS bv')
         ->toBase()
         ->get();
 
     foreach ($rows as $row) {
-        $id = (int) $row->u_code;
+        $id = (int) $row->uid;
+        if ($id <= 0) {
+            continue;
+        }
         $own[$id] = ($own[$id] ?? 0) + (int) round((float) $row->bv * 100);
     }
 

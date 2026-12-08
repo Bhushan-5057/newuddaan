@@ -452,10 +452,6 @@ public function productupdateStatus(Request $request, $id)
             | TOPUP CHECK
             |--------------------------------------------------------------------------
             */
-            $hasTopup = Order::where('u_code', $receiver->id)
-                ->whereIn('tx_type', ['topup', 'retopup'])
-                ->exists();
-
             $existingOrder = Order::where('tx_user_id', $receiver->id)
                 ->whereIn('tx_type', ['topup', 'retopup'])
                 ->exists();
@@ -492,24 +488,6 @@ public function productupdateStatus(Request $request, $id)
                 $receiver->bonus_status = 1;
                 $receiver->bonus_hit_date = now();
                 $receiver->save();
-            }
-
-            /*
-            |--------------------------------------------------------------------------
-            | CASHBACK BONUS
-            |--------------------------------------------------------------------------
-            */
-            if (!$hasTopup && $productBV >= 100 && $receiver->is_free_id != 1) {
-                IncomeHelper::giveCashbackBonus($order, $productBV);
-            }
-
-            /*
-            |--------------------------------------------------------------------------
-            | FREE IDS
-            |--------------------------------------------------------------------------
-            */
-            if (!$hasTopup && $productBV >= 100) {
-                IncomeHelper::createFreeIds($receiver);
             }
 
             /*
@@ -622,19 +600,22 @@ public function productupdateStatus(Request $request, $id)
 
             /*
             |--------------------------------------------------------------------------
-            | DIRECT / REFERENCE INCOME (sponsor)
-            | Same 30% as pin-panel topup. Once per product order (idempotent).
-            | Admin manual topup path is unchanged — still uses InvestController only.
+            | SELF REFERENCE (cashback) + FREE IDS
+            | After Auto Topup/Retopup: when cumulative topup BV reaches 100,
+            | credit Self Reference once and create free IDs (first time only).
             |--------------------------------------------------------------------------
             */
-            if (($topupBV > 0 || $retopupBV > 0) && (float) $amount > 0) {
-                $directTxType = $topupBV > 0 ? 'topup' : 'retopup';
-                IncomeHelper::giveDirectSponsorIncome(
-                    $receiver,
-                    $amount,
-                    $directTxType,
-                    $order->id
-                );
+            $completedTopupBV = (float) Order::where('tx_user_id', $receiver->id)
+                ->where('tx_type', 'topup')
+                ->where('status', 1)
+                ->sum('order_bv');
+
+            if ($completedTopupBV >= 100 && (int) ($receiver->is_free_id ?? 0) !== 1) {
+                IncomeHelper::giveCashbackBonus($order, $completedTopupBV);
+            }
+
+            if ($completedTopupBV >= 100) {
+                IncomeHelper::createFreeIds($receiver);
             }
 
             /*
@@ -673,32 +654,47 @@ public function productupdateStatus(Request $request, $id)
             $order->date_reject = now();
         }
 
-        $refundAmount = $order->order_amount;
+        $refundAmount = (float) ($order->order_amount ?? 0);
         $userWallet = UserWallet::firstOrNew(['u_code' => $order->u_code]);
 
-        $opening_wallet = $userWallet->c4 ?? 0;
-        $closing_wallet = $opening_wallet + $refundAmount;
+        if ($refundAmount > 0) {
+            $opening_wallet = $userWallet->c4 ?? 0;
+            $closing_wallet = $opening_wallet + $refundAmount;
 
-        Transaction::create([
-            'order_id'         => $order->id,
-            'u_code'           => $order->u_code,
-            'tx_u_code'        => $order->u_code,
-            'tx_type'          => 'refund',
-            'debit_credit'     => 'credit',
-            'source'           => 'order_refund',
-            'wallet_type'      => 'c4_wallet',
-            'amount'           => $refundAmount,
-            'payment_type'     => 'order_cancel_refund',
-            'date'             => now(),
-            'status'           => 1,
-            'open_wallet'      => $opening_wallet,
-            'closing_wallet'   => $closing_wallet,
-            'remark'           => "Refund for Order #{$order->tx_id}",
-            'added_on'         => now(),
+            Transaction::create([
+                'order_id'         => $order->id,
+                'u_code'           => $order->u_code,
+                'tx_u_code'        => $order->u_code,
+                'tx_type'          => 'refund',
+                'debit_credit'     => 'credit',
+                'source'           => 'order_refund',
+                'wallet_type'      => 'c4_wallet',
+                'amount'           => $refundAmount,
+                'payment_type'     => 'order_cancel_refund',
+                'date'             => now(),
+                'status'           => 1,
+                'open_wallet'      => $opening_wallet,
+                'closing_wallet'   => $closing_wallet,
+                'remark'           => "Refund for Order #{$order->tx_id}",
+                'added_on'         => now(),
+            ]);
+
+            $userWallet->c4 = $closing_wallet;
+            $userWallet->save();
+        }
+
+        // Cancelled/returned orders must not keep package amounts in admin or
+        // user package totals / related order fields.
+        $order->order_amount = 0;
+        $order->order_mrp = 0;
+        $order->order_bv = 0;
+        $order->pv = 0;
+
+        OrderItem::where('order_id', $order->id)->update([
+            'price' => 0,
+            'bv' => 0,
+            'pv' => 0,
         ]);
-
-        $userWallet->c4 = $closing_wallet;
-        $userWallet->save();
     }
 
     $order->updated_on = now();
@@ -742,7 +738,6 @@ public function admintopup()
 
         try {
             /* Topup Check */
-            $hasTopup = Order::where('u_code', $receiver->id)->whereIn('tx_type', ['topup', 'retopup'])->exists();
             $existingOrder = Order::where('tx_user_id', $receiver->id)->whereIn('tx_type', ['topup', 'retopup'])->exists();
             $haveuser = $existingOrder ? 'haveuser' : 'notuser';
 
@@ -760,19 +755,6 @@ public function admintopup()
                 $receiver->bonus_status = 1;
                 $receiver->bonus_hit_date = now();
                 $receiver->save();
-            }
-
-            /* Cashback Bonus */
-            if (!$hasTopup && $productBV >= 100 && $receiver->is_free_id != 1) {
-                IncomeHelper::giveCashbackBonus(
-                    (object)['u_code' => $receiver->id, 'order_amount' => $amount, 'id' => 0],
-                    $productBV
-                );
-            }
-
-            /* Free IDs Creation */
-            if (!$hasTopup && $productBV >= 100) {
-                IncomeHelper::createFreeIds($receiver);
             }
 
             /* User Activation & Upline Count Updates */
@@ -858,6 +840,22 @@ public function admintopup()
                     'added_on'       => now(),
                     'updated_on'     => now(),
                 ]);
+            }
+
+            $completedTopupBV = (float) Order::where('tx_user_id', $receiver->id)
+                ->where('tx_type', 'topup')
+                ->where('status', 1)
+                ->sum('order_bv');
+
+            if ($completedTopupBV >= 100 && (int) ($receiver->is_free_id ?? 0) !== 1) {
+                IncomeHelper::giveCashbackBonus(
+                    (object) ['u_code' => $receiver->id, 'order_amount' => $amount, 'id' => 0],
+                    $completedTopupBV
+                );
+            }
+
+            if ($completedTopupBV >= 100) {
+                IncomeHelper::createFreeIds($receiver);
             }
 
             DB::commit();

@@ -981,13 +981,19 @@ function setLocalStorageItem(key, value) {
     }, 10000);
 }
 
-@if(session('success') || session('error'))
+@php
+    $flashSuccess = session('success');
+    $flashError = session('error');
+    $skipImpersonationPopup = is_string($flashSuccess)
+        && stripos($flashSuccess, 'impersonating') !== false;
+@endphp
+@if(($flashSuccess && !$skipImpersonationPopup) || $flashError)
     document.addEventListener('DOMContentLoaded', function () {
         if (typeof Swal !== 'undefined') {
             Swal.fire({
-                icon: @json(session('success') ? 'success' : 'error'),
-                title: @json(session('success') ? 'Success!' : 'Error!'),
-                text: {!! json_encode(session('success') ?? session('error')) !!},
+                icon: @json($flashSuccess && !$skipImpersonationPopup ? 'success' : 'error'),
+                title: @json($flashSuccess && !$skipImpersonationPopup ? 'Success!' : 'Error!'),
+                text: {!! json_encode(($flashSuccess && !$skipImpersonationPopup) ? $flashSuccess : $flashError) !!},
                 confirmButtonText: 'OK'
             });
         }

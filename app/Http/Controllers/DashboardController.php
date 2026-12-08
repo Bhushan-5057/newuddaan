@@ -88,11 +88,11 @@ class DashboardController extends Controller
             ->where('status', true)
             ->where('slug', 'main_wallet')
             ->get();
-        // Dashboard cards: Active Bonus → Matching → Reference,
+        // Dashboard cards: Active Bonus → Pair Matching → Self Reference,
         // then Total Income (blade) → My Wallet (wallets loop).
         // Do NOT gate these three on reg_type columns (generation/binary/etc.):
         // live DB had reward.generation=0 so Active Bonus disappeared and the
-        // remaining cards shifted colors/icons ("Sponsor Income" vs Reference).
+        // remaining cards shifted colors/icons.
         $incomeCardOrder = ['reward', 'binary', 'direct'];
         $incometype = WalletType::where('wallet_type', 'income')
             ->where('status', true)
@@ -116,6 +116,8 @@ class DashboardController extends Controller
                 return $pos === false ? 999 : $pos;
             })
             ->values();
+
+        $isUserActive = (int) ($user->status ?? 0) === 1;
         $teamtype = WalletType::where('wallet_type', 'team')
             ->where($RegistrationType, '1')
             ->where('status', true)
@@ -220,14 +222,6 @@ class DashboardController extends Controller
                 ->where('source', $source);
         };
 
-        $totalincomegss = Transaction::where('u_code', $userId)
-            ->where('tx_type', 'income')
-            ->whereIn('source', [
-                'roi', 'level', 'reward', 'royalty', 'stake_level', 'direct', 'binary',
-                'binary_topup', 'binary_retopup',
-            ])
-            ->sum('amount');
-
         $packageAmount = Order::where('tx_user_id', $userId)
             ->where('status', 1)->whereIn('tx_type', ['topup', 'retopup'])
             ->sum('order_amount');
@@ -239,6 +233,57 @@ class DashboardController extends Controller
             ->where('status', 1)
             ->whereIn('tx_type', ['topup', 'retopup'])
             ->sum('order_bv');
+
+        // Backfill Self Reference (₹1000) for members who already completed 100 BV
+        // but never received the cashback credit (idempotent).
+        if ($isUserActive && $packageBv >= 100 && (int) ($user->is_free_id ?? 0) !== 1) {
+            \App\Helpers\IncomeHelper::giveCashbackBonus(
+                (object) ['u_code' => $userId, 'id' => 0],
+                $packageBv
+            );
+            $userwallet = UserWallet::firstOrNew(['u_code' => $userId]);
+        }
+
+        $selfReferenceIncome = $isUserActive
+            ? (float) Transaction::where('u_code', $userId)
+                ->where('tx_type', 'income')
+                ->where('source', 'cashback')
+                ->sum('amount')
+            : 0.0;
+
+        $totalincomegss = $isUserActive
+            ? (float) Transaction::where('u_code', $userId)
+                ->where('tx_type', 'income')
+                ->whereIn('source', [
+                    'roi', 'level', 'reward', 'royalty', 'stake_level', 'cashback', 'binary',
+                    'binary_topup', 'binary_retopup',
+                ])
+                ->sum('amount')
+            : 0.0;
+
+        // Pair Matching must follow BV pair rules (10 BV pair), not a drifted wallet.
+        $pairMatchingIncome = 0.0;
+        if ($isUserActive) {
+            foreach (['topup' => 100, 'retopup' => 150] as $type => $pairIncome) {
+                $pairValue = 10;
+                $capping = ($type === 'topup') ? 200000 : 0;
+
+                $origLeft = UserHelper::teamBusinessVolumeByType($userId, 1, $type) ?? 0;
+                $origRight = UserHelper::teamBusinessVolumeByType($userId, 2, $type) ?? 0;
+                $adminLeft = AdminPowerBusiness::where('user_id', $userId)->where('matching_type', $type)->where('position', 1)->sum('bv_amount') ?? 0;
+                $adminRight = AdminPowerBusiness::where('user_id', $userId)->where('matching_type', $type)->where('position', 2)->sum('bv_amount') ?? 0;
+
+                $matchedBv = min($origLeft + $adminLeft, $origRight + $adminRight);
+                $pairs = (int) floor($matchedBv / $pairValue);
+                $income = $pairs * $pairIncome;
+                if ($capping > 0 && $income > $capping) {
+                    $income = $capping;
+                }
+                $pairMatchingIncome += $income;
+            }
+        }
+
+        $showSelfReferenceCard = $isUserActive && $packageBv >= 100;
 
    
 
@@ -416,7 +461,7 @@ foreach ($matchingTypes as $type) {
             : ($nextChequeGross > 0 ? $wdChargeValue : 0);
         $nextChequePayable = max(0, $nextChequeGross - $nextChequeCharge);
 
-        $weeklyCheque = [
+        $weeklyCheque = $isUserActive ? [
             'next_gross'     => $nextChequeGross,
             'next_pairs'     => $nextChequePairs,
             'next_charge'    => $nextChequeCharge,
@@ -431,7 +476,7 @@ foreach ($matchingTypes as $type) {
                 : null,
             'week_label'     => $thisWeekStart->format('d M') . ' – ' . $thisWeekEnd->format('d M Y'),
             'last_week_label'=> $lastWeekStart->format('d M') . ' – ' . $lastWeekEnd->format('d M Y'),
-        ];
+        ] : null;
 
         /*
         --------------------------------
@@ -477,23 +522,31 @@ foreach ($txTypes as $type) {
     // આ ટાઈપની હિસ્ટ્રીમાંથી ઓલરેડી મેચ થયેલો કુલ બિઝનેસ અને કેરી ફોરવર્ડ મેળવો
     // ક્રોન કમાન્ડ મુજબ c23 (Left Carry) અને c24 (Right Carry) વોલેટમાં અપડેટ થાય છે, 
     // પરંતુ તે કરંટ સેશન માટે જ હોય છે. લાઈવ અને હિસ્ટોરિકલ સ્ટેટ્સ માટે MatchingBonusHistory બેસ્ટ રહેશે.
-    $totalMatchedBusiness = MatchingBonusHistory::where('user_id', $userId)->where('matching_type', $type)->sum('matched_business') ?? 0;
-    $totalMatchedPairs = MatchingBonusHistory::where('user_id', $userId)->where('matching_type', $type)->sum('matched_pairs') ?? 0;
-    $totalEarnedBonus = MatchingBonusHistory::where('user_id', $userId)->where('matching_type', $type)->sum('bonus_amount') ?? 0;
+    $pairValue = 10;
+    $pairIncome = ($type === 'topup') ? 100 : 150;
+    $capping = ($type === 'topup') ? 200000 : 0;
+    $matchingBusiness = min($totalLeft, $totalRight);
+    $matchedPairsFromBv = (int) floor($matchingBusiness / $pairValue);
+    $earnedFromBv = $matchedPairsFromBv * $pairIncome;
+    if ($capping > 0 && $earnedFromBv > $capping) {
+        $earnedFromBv = $capping;
+        $matchedPairsFromBv = (int) floor($earnedFromBv / $pairIncome);
+    }
+    $matchedBusinessFromBv = $matchedPairsFromBv * $pairValue;
 
     // ક્રોનની ગણતરી મુજબ છેલ્લો કેરી ફોરવર્ડ
     $lastHistory = MatchingBonusHistory::where('user_id', $userId)->where('matching_type', $type)->latest('id')->first();
-    $carryLeft = $lastHistory ? $lastHistory->left_flush : $totalLeft;
-    $carryRight = $lastHistory ? $lastHistory->right_flush : $totalRight;
+    $carryLeft = max(0, $totalLeft - $matchedBusinessFromBv);
+    $carryRight = max(0, $totalRight - $matchedBusinessFromBv);
 
     $binaryStats[$type] = [
-        'total_left' => $totalLeft,
-        'total_right' => $totalRight,
-        'matched_business' => $totalMatchedBusiness,
-        'matched_pairs' => $totalMatchedPairs,
-        'earned_bonus' => $totalEarnedBonus,
-        'carry_left' => $carryLeft,
-        'carry_right' => $carryRight,
+        'total_left' => $isUserActive ? $totalLeft : 0,
+        'total_right' => $isUserActive ? $totalRight : 0,
+        'matched_business' => $isUserActive ? $matchedBusinessFromBv : 0,
+        'matched_pairs' => $isUserActive ? $matchedPairsFromBv : 0,
+        'earned_bonus' => $isUserActive ? $earnedFromBv : 0,
+        'carry_left' => $isUserActive ? $carryLeft : 0,
+        'carry_right' => $isUserActive ? $carryRight : 0,
     ];
 }
 
@@ -533,9 +586,11 @@ foreach ($txTypes as $type) {
             'packageBv',
             'order',
             'recentPurchases',
-
-
-'cronPrediction',
+            'isUserActive',
+            'showSelfReferenceCard',
+            'selfReferenceIncome',
+            'pairMatchingIncome',
+            'cronPrediction',
             'weeklyCheque',
 
 

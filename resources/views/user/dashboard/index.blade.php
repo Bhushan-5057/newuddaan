@@ -307,22 +307,23 @@
                             // Match each income card with its dedicated icon asset
                             $iconBySlug = [
                                 'reward' => asset('assets/icon/1.png'), // Active Bonus
-                                'binary' => asset('assets/icon/5.png'), // Matching Income
-                                'direct' => asset('assets/icon/4.png'), // Reference Income
+                                'binary' => asset('assets/icon/5.png'), // Pair Matching Income
+                                'direct' => asset('assets/icon/4.png'), // Self Reference Income
                             ];
 
-                            // Fixed titles so live DB aliases (e.g. "Sponsor Income") match local cards
+                            // Fixed titles so live DB aliases match local cards
                             $titleBySlug = [
                                 'reward' => 'Active Bonus',
-                                'binary' => 'Matching Income',
-                                'direct' => 'Reference Income',
+                                'binary' => 'Pair Matching Income',
+                                'direct' => 'Self Reference Income',
                             ];
                 
                             $colorIndex = 0;
+                            $userIsActive = $isUserActive ?? ((int) (auth()->user()->status ?? 0) === 1);
                         @endphp
                 
-                        {{-- Weekly Cheque: same card rhythm as other income tiles --}}
-                        @isset($weeklyCheque)
+                        {{-- Weekly Cheque: hidden for inactive users --}}
+                        @if($userIsActive && isset($weeklyCheque) && $weeklyCheque)
                             <div class="col">
                                 <div class="card dash-stat-card dash-cheque-card shadow-sm border-0 rounded-4 h-100"
                                     style="background: linear-gradient(135deg, #0f626a 0%, #1a9b8e 55%, #2dd4bf 100%);"
@@ -353,12 +354,17 @@
                                     </div>
                                 </div>
                             </div>
-                        @endisset
+                        @endif
 
-                        {{-- Dynamic Income Types (Active Bonus, Matching, Reference) --}}
+                        {{-- Dynamic Income Types (Active Bonus, Pair Matching, Self Reference) --}}
                         @foreach ($incometype as $income)
                             @php
                                 $source = $income->slug;
+
+                                // Self Reference Income only after 100 BV completed
+                                if ($source === 'direct' && empty($showSelfReferenceCard)) {
+                                    continue;
+                                }
 
                                 $bgColor = $colors[$colorIndex % count($colors)];
                                 $colorIndex++;
@@ -366,7 +372,15 @@
                                 $icon = $iconBySlug[$source] ?? asset('assets/icon/1.png');
                                 $cardTitle = $titleBySlug[$source] ?? $income->name;
 
-                                $amount = $userwallet->{$income->wallet_column} ?? 0;
+                                if (!$userIsActive) {
+                                    $amount = 0;
+                                } elseif ($source === 'binary') {
+                                    $amount = $pairMatchingIncome ?? 0;
+                                } elseif ($source === 'direct') {
+                                    $amount = $selfReferenceIncome ?? 0;
+                                } else {
+                                    $amount = $userwallet->{$income->wallet_column} ?? 0;
+                                }
 
                                 $isBinary = str_contains($source, 'binary');
                             @endphp
@@ -383,13 +397,13 @@
                                                 {{ company_info('currency', '₹') . ' ' . rtrim(rtrim(number_format($amount, 3, '.', ''), '0'), '.') }}
                                             </h4>
                                             
-                                            @if($isBinary && !empty($weeklyCheque['this_week_closed']))
+                                            @if($userIsActive && $isBinary && !empty($weeklyCheque['this_week_closed']))
                                                 <small class="d-block mt-1" style="font-size: 0.75rem; opacity: 0.85; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">
                                                     Closed this week
                                                     {{ company_info('currency', '₹') }}
                                                     {{ rtrim(rtrim(number_format($weeklyCheque['this_week_closed'], 2, '.', ''), '0'), '.') }}
                                                 </small>
-                                            @elseif($isBinary && !empty($weeklyCheque['last_week']))
+                                            @elseif($userIsActive && $isBinary && !empty($weeklyCheque['last_week']))
                                                 <small class="d-block mt-1" style="font-size: 0.75rem; opacity: 0.85; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">
                                                     Last week
                                                     {{ company_info('currency', '₹') }}
@@ -416,7 +430,7 @@
                                             TOTAL INCOME
                                         </h6>
                                         <h4 class="mb-0 fw-bold">
-                                            {{ company_info('currency', '₹') }} {{ rtrim(rtrim(number_format($totalincomegss, 3, '.', ''), '0'), '.') }}
+                                            {{ company_info('currency', '₹') }} {{ rtrim(rtrim(number_format($userIsActive ? $totalincomegss : 0, 3, '.', ''), '0'), '.') }}
                                         </h4>
                                     </div>
                 

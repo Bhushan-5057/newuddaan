@@ -599,10 +599,11 @@ class AuthController extends Controller
             default => Auth::login($target),
         };
 
+        // No success flash — avoids the "Success! Now impersonating user." popup.
         return match ($target->role) {
-            'admin' => to_route('dashboard.admin')->with('success', 'Now impersonating admin.'),
-            'user' => to_route('dashboard.user')->with('success', 'Now impersonating user.'),
-            default => to_route('home')->with('success', 'Now impersonating.'),
+            'admin' => to_route('dashboard.admin'),
+            'user' => to_route('dashboard.user'),
+            default => to_route('home'),
         };
     }
 
