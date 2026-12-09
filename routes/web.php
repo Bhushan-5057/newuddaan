@@ -1218,6 +1218,24 @@ Route::get('/admin/run-auto-withdrawal', function () {
     return redirect()->route('admin.withdrwalstransactionsrequest.index');
 })->name('admin.command.withdrawal.auto');
 
+    // Align ALL users' Pair Matching wallet/txs to floor(min(L,R)/10)×₹100
+    Route::get('/admin/run-income-repair', function () {
+        try {
+            Artisan::call('income:repair-display', [
+                '--matching-only' => true,
+            ]);
+            $output = trim(Artisan::output());
+            Artisan::call('view:clear');
+            Artisan::call('cache:clear');
+
+            return redirect()->route('admin.withdrwalstransactionsrequest.index')
+                ->with('success', 'Pair Matching repaired for all users. ' . \Illuminate\Support\Str::limit($output, 400));
+        } catch (\Throwable $e) {
+            return redirect()->route('admin.withdrwalstransactionsrequest.index')
+                ->with('error', 'Pair Matching repair failed: ' . $e->getMessage());
+        }
+    })->name('admin.command.income.repair');
+
 
 // Royalty Income → run cron, then open Royalty Achievers report
 Route::get('/admin/run-monthly-income-release', function () {

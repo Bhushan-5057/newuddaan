@@ -4,6 +4,7 @@ namespace App\Console\Commands;
 
 use App\Helpers\IncomeHelper;
 use App\Helpers\UserHelper;
+use App\Models\AdminPowerBusiness;
 use App\Models\MatchingBonusHistory;
 use App\Models\Order;
 use App\Models\Transaction;
@@ -14,44 +15,147 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 
 /**
- * Live repair:
- * 1) Strip mistaken 30% Reference (source=direct) from My Wallet
- * 2) Overwrite Pair Matching to floor(min(L,R)/10)×₹100 on combined BV
+ * Align Pair Matching (and optional Self Reference / direct strip) to:
+ *   floor(min(L, R) / 10) × ₹100  on combined topup+retopup (+ admin power) BV.
  *
  * Usage:
- *   php artisan income:repair-display
  *   php artisan income:repair-display --dry-run
+ *   php artisan income:repair-display
+ *   php artisan income:repair-display --users=25201,27127,NU25113
+ *   php artisan income:repair-display --matching-only
  */
 class RepairIncomeDisplay extends Command
 {
-    protected $signature = 'income:repair-display {--dry-run : Report changes without writing}';
+    protected $signature = 'income:repair-display
+        {--dry-run : Report changes without writing}
+        {--matching-only : Only repair pair matching (skip self-ref / direct strip)}
+        {--users= : Optional comma-separated usernames/ids; default = ALL active paid members}';
 
-    protected $description = 'Remove old 30% direct from wallets and overwrite Pair Matching to BV×₹100 formula';
+    protected $description = 'Overwrite Pair Matching for all (or listed) users to floor(min(L,R)/10)×₹100';
 
     private array $selfReferenceKeys = ['28530', 'NU28603', '28603'];
-
-    private array $matchingKeys = [
-        '28046', '28562', '25201', '27127', '25877', '25140', 'NU25113', '25113',
-    ];
 
     public function handle(): int
     {
         $dry = (bool) $this->option('dry-run');
+        $matchingOnly = (bool) $this->option('matching-only');
         $this->info($dry ? 'DRY RUN — no writes' : 'APPLYING repairs');
 
-        foreach ($this->resolveUsers($this->selfReferenceKeys) as $user) {
-            $this->repairSelfReference($user, $dry);
+        if (!$matchingOnly) {
+            foreach ($this->resolveUsers($this->selfReferenceKeys) as $user) {
+                $this->repairSelfReference($user, $dry);
+            }
         }
 
-        // Matching list also gets 30% wallet strip + matching overwrite
-        foreach ($this->resolveUsers($this->matchingKeys) as $user) {
-            $this->stripDirectReferenceIncome($user, $dry);
-            $this->repairPairMatching($user, $dry);
+        $users = $this->usersToRepair();
+        $this->info('Pair matching targets: ' . $users->count());
+
+        // Bulk L/R BV — same basis as matching:closing / dashboard formula.
+        $legsTopup = UserHelper::allTeamBusinessVolumesByType('topup');
+        $legsRetopup = UserHelper::allTeamBusinessVolumesByType('retopup');
+        $power = $this->adminPowerByUser();
+
+        $fixed = 0;
+        $aligned = 0;
+        $overSum = 0.0;
+        $underSum = 0.0;
+
+        foreach ($users as $user) {
+            $userId = (int) $user->id;
+            $left = (float) (($legsTopup[$userId][1] ?? 0) + ($legsRetopup[$userId][1] ?? 0) + ($power[$userId][1] ?? 0));
+            $right = (float) (($legsTopup[$userId][2] ?? 0) + ($legsRetopup[$userId][2] ?? 0) + ($power[$userId][2] ?? 0));
+
+            $matchedBv = min($left, $right);
+            $pairs = (int) floor($matchedBv / 10);
+            $correct = (float) ($pairs * 100);
+            if ($correct > 200000) {
+                $correct = 200000.0;
+                $pairs = (int) floor($correct / 100);
+            }
+
+            if (!$matchingOnly) {
+                $this->stripDirectReferenceIncome($user, $dry);
+            }
+
+            $result = $this->repairPairMatching($user, $dry, $left, $right, $matchedBv, $pairs, $correct);
+            if ($result === 'aligned') {
+                $aligned++;
+            } elseif ($result === 'fixed') {
+                $fixed++;
+            }
         }
 
-        $this->info('Done.');
+        // Summary vs current active binary txs (after apply should be ~0 mismatches).
+        $mismatch = 0;
+        foreach ($users as $user) {
+            $userId = (int) $user->id;
+            $left = (float) (($legsTopup[$userId][1] ?? 0) + ($legsRetopup[$userId][1] ?? 0) + ($power[$userId][1] ?? 0));
+            $right = (float) (($legsTopup[$userId][2] ?? 0) + ($legsRetopup[$userId][2] ?? 0) + ($power[$userId][2] ?? 0));
+            $correct = min(200000.0, (float) ((int) floor(min($left, $right) / 10) * 100));
+            $paid = (float) Transaction::where('u_code', $userId)
+                ->where('tx_type', 'income')
+                ->whereIn('source', ['binary', 'binary_topup', 'binary_retopup'])
+                ->where('status', 1)
+                ->sum('amount');
+            $delta = $paid - $correct;
+            if (abs($delta) < 0.01) {
+                continue;
+            }
+            $mismatch++;
+            if ($delta > 0) {
+                $overSum += $delta;
+            } else {
+                $underSum += abs($delta);
+            }
+        }
+
+        $this->info(sprintf(
+            'Done. already_ok=%d need_or_did_fix=%d tx_mismatches_now=%d overpaid_sum=%.2f underpaid_sum=%.2f',
+            $aligned,
+            $fixed,
+            $mismatch,
+            $overSum,
+            $underSum
+        ));
 
         return self::SUCCESS;
+    }
+
+    private function usersToRepair()
+    {
+        $raw = trim((string) $this->option('users'));
+        if ($raw !== '') {
+            $keys = array_values(array_filter(array_map('trim', explode(',', $raw))));
+            return $this->resolveUsers($keys);
+        }
+
+        return User::query()
+            ->where('role', 'user')
+            ->where('status', 1)
+            ->where('is_free_id', 0)
+            ->orderBy('id')
+            ->get();
+    }
+
+    /**
+     * @return array<int, array{1?: float, 2?: float}>
+     */
+    private function adminPowerByUser(): array
+    {
+        $power = [];
+        $rows = AdminPowerBusiness::whereIn('matching_type', ['topup', 'retopup'])
+            ->selectRaw('user_id, position, SUM(bv_amount) AS bv')
+            ->groupBy('user_id', 'position')
+            ->toBase()
+            ->get();
+
+        foreach ($rows as $row) {
+            $uid = (int) $row->user_id;
+            $pos = (int) $row->position;
+            $power[$uid][$pos] = (float) ($power[$uid][$pos] ?? 0) + (float) $row->bv;
+        }
+
+        return $power;
     }
 
     private function resolveUsers(array $keys)
@@ -60,6 +164,9 @@ class RepairIncomeDisplay extends Command
         $usernames = [];
         foreach ($keys as $key) {
             $key = trim((string) $key);
+            if ($key === '') {
+                continue;
+            }
             $usernames[] = $key;
 
             if (ctype_digit($key)) {
@@ -108,20 +215,12 @@ class RepairIncomeDisplay extends Command
             })
             ->exists();
 
-        $this->line(sprintf(
-            '[SelfRef] %s (id=%d) BV=%.2f cashback=%s',
-            $user->username,
-            $user->id,
-            $packageBv,
-            $hasCashback ? 'yes' : 'MISSING'
-        ));
-
         if ($packageBv < 100 || $hasCashback || (int) ($user->is_free_id ?? 0) === 1) {
             return;
         }
 
         if ($dry) {
-            $this->warn('  would create ledger-only Self Reference ₹1000');
+            $this->warn(sprintf('[SelfRef] %s would create ledger-only ₹1000', $user->username));
             return;
         }
 
@@ -130,12 +229,9 @@ class RepairIncomeDisplay extends Command
             $packageBv,
             false
         );
-        $this->info('  created ledger-only Self Reference ₹1000');
+        $this->info(sprintf('[SelfRef] %s created ledger-only ₹1000', $user->username));
     }
 
-    /**
-     * Remove mistaken 30% Reference Income credits from My Wallet.
-     */
     private function stripDirectReferenceIncome(User $user, bool $dry): void
     {
         $directPaid = (float) Transaction::where('u_code', $user->id)
@@ -144,29 +240,19 @@ class RepairIncomeDisplay extends Command
             ->where('status', 1)
             ->sum('amount');
 
+        if ($directPaid <= 0) {
+            return;
+        }
+
         $wallet = UserWallet::firstOrNew(['u_code' => $user->id]);
         $c1 = (float) ($wallet->c1 ?? 0);
         $c3 = (float) ($wallet->c3 ?? 0);
 
-        $this->line(sprintf(
-            '[Direct30] %s (id=%d) direct_tx=%.2f c1=%.2f c3=%.2f',
-            $user->username,
-            $user->id,
-            $directPaid,
-            $c1,
-            $c3
-        ));
-
-        if ($directPaid <= 0) {
-            $this->info('  no active 30% direct credits');
-            return;
-        }
-
         if ($dry) {
             $this->warn(sprintf(
-                '  would void direct txs and reduce c1 by %.2f (new c1≈%.2f)',
-                $directPaid,
-                max(0, $c1 - $directPaid)
+                '[Direct30] %s would strip ₹%.2f from My Wallet',
+                $user->username,
+                $directPaid
             ));
             return;
         }
@@ -183,16 +269,22 @@ class RepairIncomeDisplay extends Command
             $wallet->save();
         });
 
-        $this->info(sprintf('  stripped 30%% direct ₹%.2f from My Wallet', $directPaid));
+        $this->info(sprintf('[Direct30] %s stripped ₹%.2f', $user->username, $directPaid));
     }
 
-    private function repairPairMatching(User $user, bool $dry): void
-    {
-        // Reload wallet after possible direct strip
+    /**
+     * @return string aligned|fixed|skipped
+     */
+    private function repairPairMatching(
+        User $user,
+        bool $dry,
+        float $left,
+        float $right,
+        float $matchedBv,
+        int $pairs,
+        float $correct
+    ): string {
         $wallet = UserWallet::firstOrNew(['u_code' => $user->id]);
-
-        $expected = UserHelper::expectedPairMatchingIncome((int) $user->id);
-        $correct = (float) $expected['total'];
 
         $paidMatching = (float) Transaction::where('u_code', $user->id)
             ->where('tx_type', 'income')
@@ -204,25 +296,21 @@ class RepairIncomeDisplay extends Command
         $c1 = (float) ($wallet->c1 ?? 0);
         $delta = $correct - $paidMatching;
 
+        if (abs($delta) < 0.01 && abs($c5 - $correct) < 0.01) {
+            return 'aligned';
+        }
+
         $this->line(sprintf(
-            '[Match] %s (id=%d) L=%.0f R=%.0f matched=%.0f expected=%.2f paid_tx=%.2f c5=%.2f c1=%.2f delta=%+.2f pairs=%d',
+            '[Match] %s L=%.0f R=%.0f formula=%.0f paid=%.0f c5=%.0f delta=%+.0f pairs=%d',
             $user->username,
-            $user->id,
-            $expected['left'] ?? 0,
-            $expected['right'] ?? 0,
-            $expected['matched_bv'] ?? 0,
+            $left,
+            $right,
             $correct,
             $paidMatching,
             $c5,
-            $c1,
             $delta,
-            $expected['topup_pairs']
+            $pairs
         ));
-
-        if (abs($delta) < 0.01 && abs($c5 - $correct) < 0.01) {
-            $this->info('  already aligned');
-            return;
-        }
 
         if ($dry) {
             $this->warn(sprintf(
@@ -231,10 +319,10 @@ class RepairIncomeDisplay extends Command
                 $delta,
                 max(0, $c1 + $delta)
             ));
-            return;
+            return 'fixed';
         }
 
-        DB::transaction(function () use ($user, $wallet, $correct, $delta, $expected, $c1) {
+        DB::transaction(function () use ($user, $wallet, $correct, $delta, $left, $right, $pairs, $c1) {
             Transaction::where('u_code', $user->id)
                 ->where('tx_type', 'income')
                 ->whereIn('source', ['binary', 'binary_topup', 'binary_retopup'])
@@ -247,9 +335,9 @@ class RepairIncomeDisplay extends Command
                 MatchingBonusHistory::create([
                     'user_id' => $user->id,
                     'bonus_amount' => $correct,
-                    'matched_pairs' => $expected['topup_pairs'],
+                    'matched_pairs' => $pairs,
                     'matching_type' => 'topup',
-                    'matched_business' => $expected['topup_pairs'] * 10,
+                    'matched_business' => $pairs * 10,
                     'left_flush' => 0,
                     'right_flush' => 0,
                     'date' => now()->toDateString(),
@@ -275,9 +363,9 @@ class RepairIncomeDisplay extends Command
                     'closing_wallet' => $newC1,
                     'remark' => sprintf(
                         'Pair Matching overwrite floor(min(L,R)/10)*100 L=%.0f R=%.0f pairs=%d',
-                        $expected['left'] ?? 0,
-                        $expected['right'] ?? 0,
-                        $expected['topup_pairs']
+                        $left,
+                        $right,
+                        $pairs
                     ),
                     'added_on' => now(),
                 ]);
@@ -289,11 +377,13 @@ class RepairIncomeDisplay extends Command
                 'correct' => $correct,
                 'delta' => $delta,
                 'new_c1' => $newC1,
-                'left' => $expected['left'] ?? null,
-                'right' => $expected['right'] ?? null,
+                'left' => $left,
+                'right' => $right,
             ]);
         });
 
-        $this->info(sprintf('  overwritten to matching ₹%.2f (c1 delta %+.2f)', $correct, $delta));
+        $this->info(sprintf('  overwritten to ₹%.2f (c1 delta %+.2f)', $correct, $delta));
+
+        return 'fixed';
     }
 }

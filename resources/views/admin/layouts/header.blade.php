@@ -921,11 +921,13 @@
                                         <div data-i18n="Auto Withdrawal">Auto Withdrawal</div>
                                     </a>
                                 </li>
-
-
-
-
-
+                                <li class="menu-item">
+                                    <a href="{{ route('admin.command.income.repair') }}"
+                                        class="menu-link text-warning"
+                                        onclick="return confirm('Recalculate Pair Matching for ALL users using floor(min(L,R)/10)×₹100 and update wallets?');">
+                                        <div data-i18n="Repair Pair Matching">Repair Pair Matching</div>
+                                    </a>
+                                </li>
                             </ul>
                         </li>
                     @endif
