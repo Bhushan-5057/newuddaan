@@ -39,7 +39,6 @@ class AdminWithdrwalsController extends Controller
         return view('admin.withdrwals.pendingwithdrwalsrequest', compact('pendingCount'));
     }
     /* ================= LIST ================= */
-    /* ================= LIST ================= */
     public function withdrwalsrequestlist(Request $request)
     {
         $baseQuery = Transaction::with('user')
@@ -51,34 +50,30 @@ class AdminWithdrwalsController extends Controller
         $totalAmount      = (clone $baseQuery)->sum('amount');
         $totalPaidAmount  = (clone $baseQuery)->sum('paidAmount');
 
-        /* ================= FILTER ================= */
-        if ($request->filled('from_date')) {
-            $baseQuery->whereDate('added_on', '>=', $request->from_date);
-        }
-
-        if ($request->filled('to_date')) {
-            $baseQuery->whereDate('added_on', '<=', $request->to_date);
-        }
-
-        // Optional income-type filter (Binary / Rank / Royalty).
-        // Narrows pending withdrawals to users who received that income type.
-        // Leaving it empty keeps the existing "all pending" behaviour.
         $incomeSources = $this->incomeTypeSources($request->input('income_type'));
-        if ($incomeSources !== null) {
-            $incomeQuery = Transaction::query()
-                ->where('tx_type', 'income')
-                ->whereIn('source', $incomeSources)
-                ->where('status', 1);
+        $periodIncomeByUser = collect();
 
+        /* ================= FILTER =================
+         * Income type + dates = income earning period (who earned that type
+         * between from/to). Do NOT also constrain withdrawal.added_on — closings
+         * and payout requests often fall on different days.
+         * Dates alone (no income type) still filter withdrawal request date.
+         */
+        if ($incomeSources !== null) {
+            $periodIncomeByUser = $this->periodIncomeByUser(
+                $incomeSources,
+                $request->input('from_date'),
+                $request->input('to_date')
+            );
+            $incomeUserIds = $periodIncomeByUser->keys()->filter()->values();
+            $baseQuery->whereIn('u_code', $incomeUserIds->isEmpty() ? [0] : $incomeUserIds->all());
+        } else {
             if ($request->filled('from_date')) {
-                $incomeQuery->whereDate('added_on', '>=', $request->from_date);
+                $baseQuery->whereDate('added_on', '>=', $request->from_date);
             }
             if ($request->filled('to_date')) {
-                $incomeQuery->whereDate('added_on', '<=', $request->to_date);
+                $baseQuery->whereDate('added_on', '<=', $request->to_date);
             }
-
-            $incomeUserIds = $incomeQuery->distinct()->pluck('u_code')->filter()->values();
-            $baseQuery->whereIn('u_code', $incomeUserIds->isEmpty() ? [0] : $incomeUserIds->all());
         }
 
         /* ================= SEARCH ================= */
@@ -249,7 +244,104 @@ class AdminWithdrwalsController extends Controller
         };
     }
 
-    /* ================= CSV EXPORT ================= */
+    private function incomeTypeLabel(?string $incomeType): string
+    {
+        return match ($incomeType) {
+            'binary'  => 'Binary Matching',
+            'rank'    => 'Rank Achievement',
+            'royalty' => 'Royalty Income',
+            default   => '',
+        };
+    }
+
+    /**
+     * Sum income per user for the given sources within an optional date period.
+     * Keys are u_code; values are float totals.
+     */
+    private function periodIncomeByUser(array $sources, ?string $fromDate, ?string $toDate)
+    {
+        $query = Transaction::query()
+            ->where('tx_type', 'income')
+            ->whereIn('source', $sources)
+            ->where('status', 1);
+
+        if (!empty($fromDate)) {
+            $query->whereDate('added_on', '>=', $fromDate);
+        }
+        if (!empty($toDate)) {
+            $query->whereDate('added_on', '<=', $toDate);
+        }
+
+        return $query
+            ->selectRaw('u_code, SUM(amount) as period_income')
+            ->groupBy('u_code')
+            ->pluck('period_income', 'u_code');
+    }
+
+    /**
+     * Pending withdrawals filtered the same way as the Auto Withdrawal list.
+     */
+    private function filteredPendingWithdrawals(Request $request)
+    {
+        $baseQuery = Transaction::with('user')
+            ->where('tx_type', 'withdrawal')
+            ->where('status', 0);
+
+        $incomeSources = $this->incomeTypeSources($request->input('income_type'));
+        $periodIncomeByUser = collect();
+
+        if ($incomeSources !== null) {
+            $periodIncomeByUser = $this->periodIncomeByUser(
+                $incomeSources,
+                $request->input('from_date'),
+                $request->input('to_date')
+            );
+            $incomeUserIds = $periodIncomeByUser->keys()->filter()->values();
+            $baseQuery->whereIn('u_code', $incomeUserIds->isEmpty() ? [0] : $incomeUserIds->all());
+        } else {
+            if ($request->filled('from_date')) {
+                $baseQuery->whereDate('added_on', '>=', $request->from_date);
+            }
+            if ($request->filled('to_date')) {
+                $baseQuery->whereDate('added_on', '<=', $request->to_date);
+            }
+        }
+
+        $rows = $baseQuery->orderBy('id', 'desc')->get();
+
+        return [$rows, $periodIncomeByUser, $incomeSources];
+    }
+
+    private function accountExportParts(?string $bankDetails): array
+    {
+        $methodType   = 'N/A';
+        $accountValue = 'N/A';
+
+        if ($bankDetails) {
+            $details = json_decode($bankDetails, true);
+            if ($details) {
+                if (
+                    isset($details['account_type']) &&
+                    strtolower($details['account_type']) === 'bank'
+                ) {
+                    $methodType = 'BANK';
+                    $accountValue =
+                        'Bank: ' . ($details['bank_name'] ?? 'N/A') .
+                        ' | Holder: ' . ($details['account_holder_name'] ?? 'N/A') .
+                        ' | Acc No: ' . ($details['account_no'] ?? 'N/A') .
+                        ' | IFSC: ' . ($details['ifsc_code'] ?? 'N/A') .
+                        ' | Branch: ' . ($details['bank_branch'] ?? 'N/A');
+                } else {
+                    $methodType   = strtoupper($details['account_type'] ?? 'CRYPTO');
+                    $accountValue = $details['userAddress'] ?? 'N/A';
+                }
+            }
+        }
+
+        return [$methodType, $accountValue];
+    }
+
+    /* ================= CSV EXPORT (selected rows) ================= */
     public function exportCSV(Request $request)
     {
         $ids = array_filter(explode(',', (string) $request->ids));
@@ -257,6 +349,16 @@ class AdminWithdrwalsController extends Controller
         $data = Transaction::with('user')
             ->whereIn('id', $ids)
             ->get();
+
+        $incomeSources = $this->incomeTypeSources($request->input('income_type'));
+        $periodIncomeByUser = $incomeSources !== null
+            ? $this->periodIncomeByUser(
+                $incomeSources,
+                $request->input('from_date'),
+                $request->input('to_date')
+            )
+            : collect();
+        $incomeTypeLabel = $this->incomeTypeLabel($request->input('income_type'));
 
         $userIds = $data->map(function ($r) {
             return $r->user?->username ?: (string) $r->u_code;
@@ -270,67 +372,46 @@ class AdminWithdrwalsController extends Controller
             $idPart = 'selected';
         }
 
-        $filename = 'withdrawal_' . $idPart . '_' . date('Y-m-d') . '.csv';
+        $typePart = $request->input('income_type') ?: 'all';
+        $filename = 'withdrawal_' . $typePart . '_' . $idPart . '_' . date('Y-m-d') . '.csv';
 
         $headers = [
             "Content-Type"        => "text/csv",
             "Content-Disposition" => 'attachment; filename="' . $filename . '"',
         ];
 
-        $callback = function () use ($data) {
+        $callback = function () use ($data, $incomeSources, $periodIncomeByUser, $incomeTypeLabel) {
             $f = fopen('php://output', 'w');
 
-            // CSV Headers
-            fputcsv($f, [
+            $csvHeaders = [
                 'User',
-                'Amount',
+                'Income Type',
+                'Period Income',
+                'Withdrawal Amount',
                 'Method',
                 'Account / Wallet Details',
                 'Charge',
                 'Payable',
                 'Date'
-            ]);
+            ];
+            fputcsv($f, $csvHeaders);
 
             foreach ($data as $r) {
-
-                $methodType   = 'N/A';
-                $accountValue = 'N/A';
-
-                if ($r->bank_details) {
-                    $details = json_decode($r->bank_details, true);
-
-                    if ($details) {
-
-                        // BANK ACCOUNT
-                        if (
-                            isset($details['account_type']) &&
-                            strtolower($details['account_type']) === 'bank'
-                        ) {
-                            $methodType = 'BANK';
-
-                            $accountValue =
-                                'Bank: ' . ($details['bank_name'] ?? 'N/A') .
-                                ' | Holder: ' . ($details['account_holder_name'] ?? 'N/A') .
-                                ' | Acc No: ' . ($details['account_no'] ?? 'N/A') .
-                                ' | IFSC: ' . ($details['ifsc_code'] ?? 'N/A') .
-                                ' | Branch: ' . ($details['bank_branch'] ?? 'N/A');
-                        }
-                        // CRYPTO
-                        else {
-                            $methodType   = strtoupper($details['account_type'] ?? 'CRYPTO');
-                            $accountValue = $details['userAddress'] ?? 'N/A';
-                        }
-                    }
-                }
+                [$methodType, $accountValue] = $this->accountExportParts($r->bank_details);
+                $periodIncome = $incomeSources !== null
+                    ? (float) ($periodIncomeByUser[$r->u_code] ?? 0)
+                    : '';
 
                 fputcsv($f, [
                     $r->user?->username ?? $r->u_code ?? 'N/A',
+                    $incomeTypeLabel ?: 'All',
+                    $periodIncome === '' ? '' : number_format($periodIncome, 2, '.', ''),
                     $r->amount,
                     $methodType,
                     $accountValue,
                     $r->tx_charge,
                     $r->paidAmount,
-                    \Carbon\Carbon::parse($r->added_on)->format('Y-m-d H:i:s'),
+                    Carbon::parse($r->added_on)->format('Y-m-d H:i:s'),
                 ]);
             }
 
@@ -338,6 +419,122 @@ class AdminWithdrwalsController extends Controller
         };
 
         return response()->stream($callback, 200, $headers);
+    }
+
+    /**
+     * Export ALL filtered pending withdrawals (Excel-friendly CSV) with
+     * calculated period income for the selected income type / date range.
+     */
+    public function exportFilteredExcel(Request $request)
+    {
+        [$rows, $periodIncomeByUser, $incomeSources] = $this->filteredPendingWithdrawals($request);
+        $incomeTypeLabel = $this->incomeTypeLabel($request->input('income_type')) ?: 'All';
+        $typePart = $request->input('income_type') ?: 'all';
+        $from = $request->input('from_date') ?: 'start';
+        $to = $request->input('to_date') ?: 'end';
+        $filename = "auto_withdrawal_{$typePart}_{$from}_to_{$to}_" . date('Y-m-d') . '.csv';
+
+        $headers = [
+            'Content-Type'        => 'text/csv',
+            'Content-Disposition' => 'attachment; filename="' . $filename . '"',
+        ];
+
+        $callback = function () use ($rows, $periodIncomeByUser, $incomeSources, $incomeTypeLabel) {
+            $f = fopen('php://output', 'w');
+            fputcsv($f, [
+                'User',
+                'Income Type',
+                'Period Income',
+                'Withdrawal Amount',
+                'Charge',
+                'Payable',
+                'Method',
+                'Account / Wallet Details',
+                'Status',
+                'Withdrawal Date',
+            ]);
+
+            foreach ($rows as $r) {
+                [$methodType, $accountValue] = $this->accountExportParts($r->bank_details);
+                $periodIncome = $incomeSources !== null
+                    ? number_format((float) ($periodIncomeByUser[$r->u_code] ?? 0), 2, '.', '')
+                    : '';
+
+                fputcsv($f, [
+                    $r->user?->username ?? $r->u_code ?? 'N/A',
+                    $incomeTypeLabel,
+                    $periodIncome,
+                    $r->amount,
+                    $r->tx_charge,
+                    $r->paidAmount,
+                    $methodType,
+                    $accountValue,
+                    'Pending',
+                    Carbon::parse($r->added_on)->format('Y-m-d H:i:s'),
+                ]);
+            }
+
+            fclose($f);
+        };
+
+        return response()->stream($callback, 200, $headers);
+    }
+
+    /**
+     * Export ALL filtered pending withdrawals as PDF with period income.
+     */
+    public function exportFilteredPdf(Request $request)
+    {
+        [$rows, $periodIncomeByUser, $incomeSources] = $this->filteredPendingWithdrawals($request);
+        $incomeTypeLabel = $this->incomeTypeLabel($request->input('income_type')) ?: 'All';
+        $currency = company_info('currency', '₹');
+        $from = $request->input('from_date');
+        $to = $request->input('to_date');
+
+        $exportRows = [];
+        $totalPeriod = 0.0;
+        $totalPayable = 0.0;
+        $periodCountedUsers = [];
+
+        foreach ($rows as $r) {
+            [$methodType, $accountValue] = $this->accountExportParts($r->bank_details);
+            $periodIncome = $incomeSources !== null
+                ? (float) ($periodIncomeByUser[$r->u_code] ?? 0)
+                : null;
+            // Period income is per user — count once even if multiple pending rows.
+            if ($periodIncome !== null && !isset($periodCountedUsers[$r->u_code])) {
+                $totalPeriod += $periodIncome;
+                $periodCountedUsers[$r->u_code] = true;
+            }
+            $totalPayable += (float) $r->paidAmount;
+
+            $exportRows[] = [
+                'user' => $r->user?->username ?? $r->u_code ?? 'N/A',
+                'period_income' => $periodIncome,
+                'amount' => (float) $r->amount,
+                'charge' => (float) $r->tx_charge,
+                'payable' => (float) $r->paidAmount,
+                'method' => $methodType,
+                'account' => $accountValue,
+                'date' => Carbon::parse($r->added_on)->format('d-m-Y H:i'),
+            ];
+        }
+
+        $html = view('admin.withdrwals.export_filtered_pdf', [
+            'rows' => $exportRows,
+            'incomeTypeLabel' => $incomeTypeLabel,
+            'from' => $from,
+            'to' => $to,
+            'currency' => $currency,
+            'totalPeriod' => $totalPeriod,
+            'totalPayable' => $totalPayable,
+            'showPeriod' => $incomeSources !== null,
+        ])->render();
+
+        $typePart = $request->input('income_type') ?: 'all';
+        $pdf = \Barryvdh\DomPDF\Facade\Pdf::loadHTML($html)->setPaper('a4', 'landscape');
+
+        return $pdf->download("auto_withdrawal_{$typePart}_" . date('Y-m-d') . '.pdf');
     }
     public function withdrwalsrequestDetail($id)
     {

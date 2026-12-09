@@ -5,6 +5,7 @@ namespace App\Helpers;
 use App\Models\User;
 use App\Models\Order;
 use App\Models\MatchingBonusHistory;
+use App\Models\AdminPowerBusiness;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use App\Models\Cart;
@@ -23,6 +24,50 @@ class UserHelper
         return Order::where('tx_user_id', $userId)
             ->whereIn('tx_type', ['topup', 'retopup'])
             ->sum('order_bv');
+    }
+
+    /**
+     * Lifetime Pair Matching Income.
+     * Combined left/right BV (topup + retopup + admin power):
+     *   floor(min(L, R) / 10) × ₹100  (cap ₹200000)
+     *
+     * @return array{total: float, topup: float, retopup: float, topup_pairs: int, retopup_pairs: int, left: float, right: float, matched_bv: float}
+     */
+    public static function expectedPairMatchingIncome(int $userId): array
+    {
+        $pairValue = 10;
+        $pairIncome = 100;
+        $capping = 200000;
+
+        $left = 0.0;
+        $right = 0.0;
+        foreach (['topup', 'retopup'] as $type) {
+            $left += (float) (self::teamBusinessVolumeByType($userId, 1, $type) ?? 0);
+            $right += (float) (self::teamBusinessVolumeByType($userId, 2, $type) ?? 0);
+            $left += (float) (AdminPowerBusiness::where('user_id', $userId)
+                ->where('matching_type', $type)->where('position', 1)->sum('bv_amount') ?? 0);
+            $right += (float) (AdminPowerBusiness::where('user_id', $userId)
+                ->where('matching_type', $type)->where('position', 2)->sum('bv_amount') ?? 0);
+        }
+
+        $matchedBv = min($left, $right);
+        $pairs = (int) floor($matchedBv / $pairValue);
+        $income = $pairs * $pairIncome;
+        if ($income > $capping) {
+            $income = $capping;
+            $pairs = (int) floor($income / $pairIncome);
+        }
+
+        return [
+            'total' => (float) $income,
+            'topup' => (float) $income,
+            'retopup' => 0.0,
+            'topup_pairs' => $pairs,
+            'retopup_pairs' => 0,
+            'left' => $left,
+            'right' => $right,
+            'matched_bv' => (float) $matchedBv,
+        ];
     }
 
 

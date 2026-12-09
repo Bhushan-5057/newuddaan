@@ -322,49 +322,42 @@
                             $userIsActive = $isUserActive ?? ((int) (auth()->user()->status ?? 0) === 1);
                         @endphp
                 
-                        {{-- Weekly Cheque: hidden for inactive users --}}
-                        @if($userIsActive && isset($weeklyCheque) && $weeklyCheque)
-                            <div class="col">
-                                <div class="card dash-stat-card dash-cheque-card shadow-sm border-0 rounded-4 h-100"
-                                    style="background: linear-gradient(135deg, #0f626a 0%, #1a9b8e 55%, #2dd4bf 100%);"
-                                    title="Gross {{ company_info('currency', '₹') }}{{ number_format($weeklyCheque['next_gross'], 2) }} · Charge {{ $weeklyCheque['charge_label'] }}@if(!empty($weeklyCheque['last_closing_on'])) · Last closing {{ $weeklyCheque['last_closing_on'] }}@endif">
-                                    <div class="card-body d-flex justify-content-between align-items-center p-3">
-                                        <div class="dash-stat-text pe-2">
-                                            <h6 class="mb-1 fw-semibold small" style="letter-spacing: 0.5px; opacity: 0.9;">
-                                                WEEKLY CHEQUE
-                                            </h6>
-                                            <h4 class="mb-0 fw-bold">
-                                                {{ company_info('currency', '₹') }}
-                                                {{ rtrim(rtrim(number_format($weeklyCheque['next_payable'], 2, '.', ''), '0'), '.') }}
-                                            </h4>
-                                            <small class="dash-cheque-sub">
-                                                Last week
-                                                {{ company_info('currency', '₹') }}
-                                                {{ rtrim(rtrim(number_format($weeklyCheque['last_week'], 2, '.', ''), '0'), '.') }}
-                                                @if(($weeklyCheque['next_pairs'] ?? 0) > 0)
-                                                    · {{ $weeklyCheque['next_pairs'] }} pairs due
-                                                @else
-                                                    · after {{ $weeklyCheque['charge_label'] }}
-                                                @endif
-                                            </small>
-                                        </div>
-                                        <div class="dash-stat-icon dash-cheque-icon">
-                                            <i class="fa-solid fa-money-check-dollar fs-3 text-white"></i>
-                                        </div>
+                        {{-- Weekly Cheque: always visible (₹0 when inactive / no due pairs) --}}
+                        <div class="col">
+                            <div class="card dash-stat-card dash-cheque-card shadow-sm border-0 rounded-4 h-100"
+                                style="background: linear-gradient(135deg, #0f626a 0%, #1a9b8e 55%, #2dd4bf 100%);"
+                                title="Gross {{ company_info('currency', '₹') }}{{ number_format($weeklyCheque['next_gross'] ?? 0, 2) }} · Charge {{ $weeklyCheque['charge_label'] ?? '0' }}@if(!empty($weeklyCheque['last_closing_on'])) · Last closing {{ $weeklyCheque['last_closing_on'] }}@endif">
+                                <div class="card-body d-flex justify-content-between align-items-center p-3">
+                                    <div class="dash-stat-text pe-2">
+                                        <h6 class="mb-1 fw-semibold small" style="letter-spacing: 0.5px; opacity: 0.9;">
+                                            WEEKLY CHEQUE
+                                        </h6>
+                                        <h4 class="mb-0 fw-bold">
+                                            {{ company_info('currency', '₹') }}
+                                            {{ rtrim(rtrim(number_format($weeklyCheque['next_payable'] ?? 0, 2, '.', ''), '0'), '.') }}
+                                        </h4>
+                                        <small class="dash-cheque-sub">
+                                            Last week
+                                            {{ company_info('currency', '₹') }}
+                                            {{ rtrim(rtrim(number_format($weeklyCheque['last_week'] ?? 0, 2, '.', ''), '0'), '.') }}
+                                            @if(($weeklyCheque['next_pairs'] ?? 0) > 0)
+                                                · {{ $weeklyCheque['next_pairs'] }} pairs due
+                                            @else
+                                                · after {{ $weeklyCheque['charge_label'] ?? '0' }}
+                                            @endif
+                                        </small>
+                                    </div>
+                                    <div class="dash-stat-icon dash-cheque-icon">
+                                        <i class="fa-solid fa-money-check-dollar fs-3 text-white"></i>
                                     </div>
                                 </div>
                             </div>
-                        @endif
+                        </div>
 
-                        {{-- Dynamic Income Types (Active Bonus, Pair Matching, Self Reference) --}}
+                        {{-- Dynamic Income Types (Active Bonus, Pair Matching, Self Reference) — always show; ₹0 if not eligible --}}
                         @foreach ($incometype as $income)
                             @php
                                 $source = $income->slug;
-
-                                // Self Reference Income only after 100 BV completed
-                                if ($source === 'direct' && empty($showSelfReferenceCard)) {
-                                    continue;
-                                }
 
                                 $bgColor = $colors[$colorIndex % count($colors)];
                                 $colorIndex++;
@@ -377,7 +370,8 @@
                                 } elseif ($source === 'binary') {
                                     $amount = $pairMatchingIncome ?? 0;
                                 } elseif ($source === 'direct') {
-                                    $amount = $selfReferenceIncome ?? 0;
+                                    // Show 0 until 100 BV Self Reference is earned
+                                    $amount = !empty($showSelfReferenceCard) ? ($selfReferenceIncome ?? 0) : 0;
                                 } else {
                                     $amount = $userwallet->{$income->wallet_column} ?? 0;
                                 }

@@ -166,7 +166,15 @@ class IncomeHelper
     |--------------------------------------------------------------------------
     */
 
-    public static function giveCashbackBonus($order, $productBV)
+    /**
+     * Self Reference Income (₹1000) when 100 BV is completed.
+     *
+     * @param  bool  $creditMainWallet  When false, only the income ledger row is
+     *                                  written (Self Reference + Total Income).
+     *                                  Use this for already-withdrawn / display
+     *                                  repairs so My Wallet is not credited twice.
+     */
+    public static function giveCashbackBonus($order, $productBV, bool $creditMainWallet = true): void
     {
         try {
             // Idempotent: older rows used tx_type=cashback_bonus; current rows use
@@ -192,13 +200,17 @@ class IncomeHelper
             $opening = (float) ($cashbackWallet->c28 ?? 0);
 
             $cashbackWallet->c28 = $opening + 1000;
-            $cashbackWallet->c1 = (float) ($cashbackWallet->c1 ?? 0) + 1000;
             // Keep Self Reference Income card column (direct / c3) in sync.
             $cashbackWallet->c3 = (float) ($cashbackWallet->c3 ?? 0) + 1000;
+
+            if ($creditMainWallet) {
+                $cashbackWallet->c1 = (float) ($cashbackWallet->c1 ?? 0) + 1000;
+            }
+
             $cashbackWallet->save();
 
             Transaction::create([
-                'order_id'       => $order->id,
+                'order_id'       => $order->id ?? null,
                 'u_code'         => $order->u_code,
                 'tx_u_code'      => $order->u_code,
                 'tx_type'        => 'income',
@@ -210,7 +222,9 @@ class IncomeHelper
                 'status'         => 1,
                 'open_wallet'    => $opening,
                 'closing_wallet' => $opening + 1000,
-                'remark'         => "Self Reference Income for {$productBV} BV completed",
+                'remark'         => $creditMainWallet
+                    ? "Self Reference Income for {$productBV} BV completed"
+                    : "Self Reference Income for {$productBV} BV completed (ledger only — already paid/withdrawn)",
                 'added_on'       => now(),
             ]);
 
@@ -218,7 +232,7 @@ class IncomeHelper
 
             Log::error('Cashback Bonus Failed', [
 
-                'order_id' => $order->id,
+                'order_id' => $order->id ?? null,
 
                 'error' => $e->getMessage()
             ]);

@@ -1014,6 +1014,16 @@ Route::post('/admin/rank-rewards/update-field', [RankRewardController::class, 'u
         [AdminWithdrwalsController::class, 'exportCSV']
     )->name('admin.withdrwalsrequest.export');
 
+    Route::get(
+        '/admin/withdrwalstransactionsrequest/export-filtered-excel',
+        [AdminWithdrwalsController::class, 'exportFilteredExcel']
+    )->name('admin.withdrwalsrequest.export.filtered.excel');
+
+    Route::get(
+        '/admin/withdrwalstransactionsrequest/export-filtered-pdf',
+        [AdminWithdrwalsController::class, 'exportFilteredPdf']
+    )->name('admin.withdrwalsrequest.export.filtered.pdf');
+
     /* ================= APPROVED WITHDRAWALS ================= */
 
     Route::get('/admin/approvedwithdrwalsrequest/index', [AdminWithdrwalsController::class, 'approvewithdrwalsrequestindex'])->name('admin.approvedwithdrwalsrequest.index')->middleware('checkUserPermission:Approved Withdrawal Requests,can_view');

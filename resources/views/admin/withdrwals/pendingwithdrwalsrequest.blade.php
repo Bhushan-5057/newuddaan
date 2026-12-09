@@ -121,6 +121,23 @@ let table;
 let selectedIds = new Set();
 let selectedUserMeta = new Map();
 
+function currentFilters() {
+    return {
+        from_date: $('#from_date').val() || '',
+        to_date: $('#to_date').val() || '',
+        income_type: $('#income_type').val() || ''
+    };
+}
+
+function filterQueryString() {
+    const f = currentFilters();
+    const params = new URLSearchParams();
+    if (f.from_date) params.set('from_date', f.from_date);
+    if (f.to_date) params.set('to_date', f.to_date);
+    if (f.income_type) params.set('income_type', f.income_type);
+    return params.toString();
+}
+
 $(document).ready(function () {
 
     table = $('#transactionTable').DataTable({
@@ -141,17 +158,32 @@ $(document).ready(function () {
              '<"row mt-2"<"col-md-5"i><"col-md-7"p>>',
 
         buttons: [
-            { extend: 'excel', title: 'Pending_Withdrawals_Report' },
-            { extend: 'pdf',   title: 'Pending_Withdrawals_Report' },
+            {
+                extend: 'excel',
+                title: 'Pending_Withdrawals_Report',
+                action: function () {
+                    const qs = filterQueryString();
+                    window.location.href = "{{ route('admin.withdrwalsrequest.export.filtered.excel') }}" + (qs ? '?' + qs : '');
+                }
+            },
+            {
+                extend: 'pdf',
+                title: 'Pending_Withdrawals_Report',
+                action: function () {
+                    const qs = filterQueryString();
+                    window.location.href = "{{ route('admin.withdrwalsrequest.export.filtered.pdf') }}" + (qs ? '?' + qs : '');
+                }
+            },
             { extend: 'print', title: 'Pending Withdrawals Report' }
         ],
 
         ajax: {
             url: "{{ route('admin.withdrwalstransactionsrequest.list') }}",
             data: function (d) {
-                d.from_date   = $('#from_date').val();
-                d.to_date     = $('#to_date').val();
-                d.income_type = $('#income_type').val();
+                const f = currentFilters();
+                d.from_date   = f.from_date;
+                d.to_date     = f.to_date;
+                d.income_type = f.income_type;
             }
         },
 
@@ -314,7 +346,9 @@ async function exportCSV() {
     if (!ids.length) return alert('Select records');
 
     const filename = buildExportFilename();
-    const url = "{{ route('admin.withdrwalsrequest.export') }}?ids=" + encodeURIComponent(ids.join(','));
+    const qs = filterQueryString();
+    let url = "{{ route('admin.withdrwalsrequest.export') }}?ids=" + encodeURIComponent(ids.join(','));
+    if (qs) url += '&' + qs;
 
     try {
         const res = await fetch(url, {
