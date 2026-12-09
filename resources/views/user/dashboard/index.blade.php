@@ -722,21 +722,11 @@
                 $ranks = \App\Helpers\RankRewardHelper::getRanks();
                 $user = auth()->user();
 
-                $teamLeftBV = \App\Helpers\UserHelper::teamBusinessVolumeByType($user->id, 1, 'topup') ?? 0;
-                $teamRightBV = \App\Helpers\UserHelper::teamBusinessVolumeByType($user->id, 2, 'topup') ?? 0;
-
-                $adminPowerLeft = \App\Models\AdminPowerBusiness::where('user_id', $user->id)
-                    ->where('matching_type', 'topup')
-                    ->where('position', 1)
-                    ->sum('bv_amount') ?? 0;
-
-                $adminPowerRight = \App\Models\AdminPowerBusiness::where('user_id', $user->id)
-                    ->where('matching_type', 'topup')
-                    ->where('position', 2)
-                    ->sum('bv_amount') ?? 0;
-
-                $totalLeftAchieved = $teamLeftBV + $adminPowerLeft;
-                $totalRightAchieved = $teamRightBV + $adminPowerRight;
+                // Same combined BV as Business Summary / Pair Matching
+                // (topup + retopup + admin power). Do NOT use topup-only here —
+                // that made Left/Right Node Status disagree with Total Left/Right BV.
+                $totalLeftAchieved = (float) ($binaryStats['topup']['total_left'] ?? 0);
+                $totalRightAchieved = (float) ($binaryStats['topup']['total_right'] ?? 0);
                 
                 $accumulatedLeftRequired = 0;
                 $accumulatedRightRequired = 0;
