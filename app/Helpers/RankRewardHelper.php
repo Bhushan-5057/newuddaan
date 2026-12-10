@@ -205,6 +205,11 @@ class RankRewardHelper
             return;
         }
 
+        // Active Bonus is paid only while the member ID is active.
+        if (!UserHelper::canEarnIncome($user)) {
+            return;
+        }
+
         $marker = 'rank_bonus:' . $rank['id'];
 
         $alreadyPaid = Transaction::where('u_code', $user->id)

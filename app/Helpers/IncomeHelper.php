@@ -179,6 +179,11 @@ class IncomeHelper
         try {
             // Idempotent: older rows used tx_type=cashback_bonus; current rows use
             // tx_type=income + source=cashback.
+            $recipient = User::find($order->u_code);
+            if (!$recipient || !UserHelper::canEarnIncome($recipient)) {
+                return;
+            }
+
             $alreadyReceived = Transaction::where('u_code', $order->u_code)
                 ->where(function ($q) {
                     $q->where('tx_type', 'cashback_bonus')

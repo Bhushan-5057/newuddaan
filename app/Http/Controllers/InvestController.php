@@ -214,39 +214,11 @@ class InvestController extends Controller
         $directUpline = User::where('username', $receiver->sponsor_id)->where('status', 1)->first();
 
 
-        // 3. First time activation handling
-        if ($haveuser === 'notuser') {
-
-            $maxId = Order::max('active_id');
-            $newActiveId = $maxId ? $maxId + 1 : 1;
-            // Update active_id in user_wallets
-            $userWalletActive->active_id = $newActiveId;
-            $userWalletActive->save();
-
-            // Set status = 1 in users table
-            $receiver->status = 1;
-            $receiver->activate_date = now();
-            $receiver->save();
-
-            if ($directUpline) {
-                $directWallet = UserWallet::firstOrNew(['u_code' => $directUpline->id]);
-                $directWallet->c9 = ($directWallet->c9 ?? 0) + 1;
-                $directWallet->c10 = max(($directWallet->c10 ?? 0) - 1, 0);
-                $directWallet->save();
-
-                $currentSponsorUsername = $receiver->sponsor_id;
-                while ($currentSponsorUsername) {
-                    $uplineUser = User::where('username', $currentSponsorUsername)->first();
-                    if (!$uplineUser) break;
-
-                    $uplineWallet = UserWallet::firstOrNew(['u_code' => $uplineUser->id]);
-                    $uplineWallet->c12 = ($uplineWallet->c12 ?? 0) + 1;
-                    $uplineWallet->save();
-
-                    $currentSponsorUsername = $uplineUser->sponsor_id;
-                }
-            }
-        }
+        // 3. Purchase activates the ID (first time, or again after inactivity).
+        \App\Helpers\UserHelper::activateOnPurchase($receiver, $haveuser === 'notuser');
+        $receiver->refresh();
+        $userWalletActive = UserWallet::firstOrNew(['u_code' => $receiver->id]);
+        $newActiveId = $userWalletActive->active_id ?? 0;
 
 
         $receiver->save();
@@ -288,6 +260,10 @@ class InvestController extends Controller
      */
     private function processSelfIncome($user, $amount, $txType)
     {
+        if (!\App\Helpers\UserHelper::canEarnIncome($user)) {
+            return;
+        }
+
         $calculatedIncome = ($amount * 5) / 100;
         $source = 'roi'; // You can customize this source as needed
 
@@ -494,28 +470,11 @@ class InvestController extends Controller
             $userWalletActive = UserWallet::firstOrNew(['u_code' => $receiver->id]);
             // 7. Direct sponsor
             $directUpline = User::where('username', $receiver->sponsor_id)->where('status', 1)->first();
-            // 8. First time activation
-            if ($haveuser === 'notuser') {
-                $userWalletActive->active_id = $newActiveId;
-                $userWalletActive->save();
-                $receiver->status = 1;
-                $receiver->save();
-                if ($directUpline) {
-                    $directWallet = UserWallet::firstOrNew(['u_code' => $directUpline->id]);
-                    $directWallet->c9 = ($directWallet->c9 ?? 0) + 1;
-                    $directWallet->c10 = max(($directWallet->c10 ?? 0) - 1, 0);
-                    $directWallet->save();
-                    $currentSponsorUsername = $receiver->sponsor_id;
-                    while ($currentSponsorUsername) {
-                        $uplineUser = User::where('username', $currentSponsorUsername)->first();
-                        if (!$uplineUser) break;
-                        $uplineWallet = UserWallet::firstOrNew(['u_code' => $uplineUser->id]);
-                        $uplineWallet->c12 = ($uplineWallet->c12 ?? 0) + 1;
-                        $uplineWallet->save();
-                        $currentSponsorUsername = $uplineUser->sponsor_id;
-                    }
-                }
-            }
+            // 8. Purchase activates the ID (first time, or again after inactivity).
+            \App\Helpers\UserHelper::activateOnPurchase($receiver, $haveuser === 'notuser');
+            $receiver->refresh();
+            $userWalletActive = UserWallet::firstOrNew(['u_code' => $receiver->id]);
+            $newActiveId = $userWalletActive->active_id ?? $newActiveId;
             // 9. Create Order
             $prefix = AdvanceInfo::where('label', 'user_gen_prefix')->value('value') ?? 'USER';
             $randomNumber = mt_rand(10000000, 99999999);
@@ -542,7 +501,7 @@ class InvestController extends Controller
                 'updated_on' => now(),
             ]);
             // 10. Sponsor Income
-            if ($directUpline) {
+            if ($directUpline && \App\Helpers\UserHelper::canEarnIncome($directUpline)) {
                 $directPercent = 5;
                 $sponsorIncome = $amount * 0.50;
                 $sponsorWallet = UserWallet::firstOrNew(['u_code' => $directUpline->id]);
@@ -763,9 +722,15 @@ public function productHistoryData(Request $request)
             'added_on' => now(),
             'updated_on' => now(),
         ]);
+        $hadEarlierTopup = Order::where('tx_user_id', $user->id)
+            ->whereIn('tx_type', ['topup', 'retopup'])
+            ->where('id', '!=', $order->id)
+            ->exists();
+        \App\Helpers\UserHelper::activateOnPurchase($user, !$hadEarlierTopup);
+        $user->refresh();
         // Process direct income if applicable
         $directUpline = User::where('username', $user->sponsor_id)->where('status', 1)->first();
-        if ($directUpline) {
+        if ($directUpline && \App\Helpers\UserHelper::canEarnIncome($directUpline)) {
             $directPercent = round($request->amount * 0.10, 2);
             $directWallet = UserWallet::firstOrNew(['u_code' => $directUpline->id]);
             $directWallet->c1 = ($directWallet->c1 ?? 0) + $directPercent;

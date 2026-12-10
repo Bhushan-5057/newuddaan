@@ -51,6 +51,9 @@ class MatchingClosing extends Command
 
         foreach ($users as $userId) {
             $userId = (int) $userId;
+            if (!UserHelper::canEarnIncome($userId)) {
+                continue;
+            }
             $totalLeft = (float) (($legsTopup[$userId][1] ?? 0) + ($legsRetopup[$userId][1] ?? 0) + ($power[$userId][1] ?? 0));
             $totalRight = (float) (($legsTopup[$userId][2] ?? 0) + ($legsRetopup[$userId][2] ?? 0) + ($power[$userId][2] ?? 0));
 

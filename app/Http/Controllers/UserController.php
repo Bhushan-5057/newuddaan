@@ -1089,13 +1089,14 @@ public function admingetData(Request $request)
             ->exists();
         $txType  = $existingType ? 'retopup' : 'topup';
         $haveUsr = Order::where('tx_user_id', $receiver->id)->exists() ? 'haveuser' : 'notuser';
-        // ─── First‑time activation actions (same as before) ────────────────────
+        // ─── Activation: first purchase, or again after the ID was inactive ──
         if ($haveUsr === 'notuser') {
             // Activate receiver
             UserWallet::firstOrNew(['u_code' => $receiver->id])->forceFill([
                 'active_id' => $newActiveId,
             ])->save();
             $receiver->status = 1;
+            $receiver->activate_date = now();
             $receiver->save();
             // Update sponsor counters up the chain
             $directUpline = User::where('username', $receiver->sponsor_id)->first();
@@ -1113,6 +1114,9 @@ public function admingetData(Request $request)
                     $currentSponsor = $upline->sponsor_id;
                 }
             }
+        } elseif ((int) ($receiver->status ?? 0) !== 1) {
+            \App\Helpers\UserHelper::activateOnPurchase($receiver, false);
+            $receiver->refresh();
         }
         // ─── Create the order ──────────────────────────────────────────────────
         $prefix   = AdvanceInfo::where('label', 'user_gen_prefix')->value('value') ?? 'USER';

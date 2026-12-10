@@ -114,11 +114,11 @@
 
                             <span class="ripple-effect"></span>
 
-                            <h3 class="text-success mb-0">Active</h3>
+                            <h3 class="{{ (int) (auth()->user()->status ?? 0) === 1 ? 'text-success' : 'text-danger' }} mb-0">{{ (int) (auth()->user()->status ?? 0) === 1 ? 'Active' : 'Inactive' }}</h3>
 
                             <p class="mg-b-35 f-w-600 text-dark-800 txt-ellipsis-1">Account Status</p>
 
-                            <span class="badge bg-light-success">Verified</span>
+                            <span class="badge {{ (int) (auth()->user()->status ?? 0) === 1 ? 'bg-light-success' : 'bg-light-danger' }}">{{ (int) (auth()->user()->status ?? 0) === 1 ? 'Verified' : 'Purchase to activate' }}</span>
 
                         </div>
 

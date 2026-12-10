@@ -41,6 +41,14 @@ class AppServiceProvider extends ServiceProvider
     {
          Paginator::useBootstrapFive();
 
+        try {
+            \App\Helpers\InactiveAccountRepair::runOnce();
+        } catch (\Throwable $e) {
+            \Illuminate\Support\Facades\Log::error('Inactive account repair skipped', [
+                'error' => $e->getMessage(),
+            ]);
+        }
+
         // Live HTTPS: keep asset()/url() on https behind Hostinger SSL.
         // Prefer request HTTPS / forwarded proto, not only APP_URL, so admin
         // img src is never http:// (browsers block that as mixed content while

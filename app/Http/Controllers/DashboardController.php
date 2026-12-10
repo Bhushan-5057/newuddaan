@@ -365,8 +365,8 @@ $cronPrediction = [
     'topup' => [
         'available_left'   => $currentAvailableLeftAll,
         'available_right'  => $currentAvailableRightAll,
-        'predicted_pairs'  => $predictedPairsAll,
-        'predicted_income' => $predictedIncomeAll,
+        'predicted_pairs'  => $isUserActive ? $predictedPairsAll : 0,
+        'predicted_income' => $isUserActive ? $predictedIncomeAll : 0,
         'next_left_carry'  => $currentAvailableLeftAll - $matchedBusinessAll,
         'next_right_carry' => $currentAvailableRightAll - $matchedBusinessAll,
     ],
@@ -478,13 +478,14 @@ $rightCombined = (float) ($binaryExpected['right'] ?? 0);
 
 $binaryStats = [
     'topup' => [
-        'total_left' => $isUserActive ? $leftCombined : 0,
-        'total_right' => $isUserActive ? $rightCombined : 0,
-        'matched_business' => $isUserActive ? $matchedBusinessCombined : 0,
+        // Inactive members still see left/right BV. Income stays 0 until active.
+        'total_left' => $leftCombined,
+        'total_right' => $rightCombined,
+        'matched_business' => $matchedBusinessCombined,
         'matched_pairs' => $isUserActive ? $matchedPairsCombined : 0,
         'earned_bonus' => $isUserActive ? $earnedCombined : 0,
-        'carry_left' => $isUserActive ? max(0, $leftCombined - $matchedBusinessCombined) : 0,
-        'carry_right' => $isUserActive ? max(0, $rightCombined - $matchedBusinessCombined) : 0,
+        'carry_left' => max(0, $leftCombined - $matchedBusinessCombined),
+        'carry_right' => max(0, $rightCombined - $matchedBusinessCombined),
     ],
     'retopup' => [
         'total_left' => 0,

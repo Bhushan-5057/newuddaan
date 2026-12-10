@@ -2,6 +2,7 @@
 
 namespace App\Console\Commands;
 
+use App\Helpers\UserHelper;
 use App\Models\RoyaltyIncome;
 use App\Models\Transaction;
 use App\Models\UserWallet;
@@ -37,6 +38,10 @@ class RoyaltyIncomeCommand extends Command
         foreach ($rows as $row) {
             $amount = (float) ($row->daily_amount ?? 0);
             if ($amount <= 0) {
+                continue;
+            }
+
+            if (!UserHelper::canEarnIncome((int) $row->user_id)) {
                 continue;
             }
 

@@ -494,47 +494,11 @@ public function productupdateStatus(Request $request, $id)
             |--------------------------------------------------------------------------
             | USER ACTIVATION
             |--------------------------------------------------------------------------
+            | A purchase activates the ID. Inactive members stay unable to earn
+            | until this happens, even when left/right BV is already enough.
             */
-            if ($haveuser === 'notuser') {
-
-                $maxId = Order::max('active_id');
-                $newActiveId = $maxId ? $maxId + 1 : 1;
-
-                $userWalletActive->active_id = $newActiveId;
-                $userWalletActive->save();
-
-                $receiver->status = 1;
-                $receiver->activate_date = now();
-                $receiver->save();
-
-                if ($directUpline) {
-
-                    $directWallet = UserWallet::firstOrNew([
-                        'u_code' => $directUpline->id
-                    ]);
-
-                    $directWallet->c9 = ($directWallet->c9 ?? 0) + 1;
-                    $directWallet->c10 = max(($directWallet->c10 ?? 0) - 1, 0);
-                    $directWallet->save();
-
-                    $currentSponsorUsername = $receiver->sponsor_id;
-
-                    while ($currentSponsorUsername) {
-
-                        $uplineUser = User::where('username', $currentSponsorUsername)->first();
-                        if (!$uplineUser) break;
-
-                        $uplineWallet = UserWallet::firstOrNew([
-                            'u_code' => $uplineUser->id
-                        ]);
-
-                        $uplineWallet->c12 = ($uplineWallet->c12 ?? 0) + 1;
-                        $uplineWallet->save();
-
-                        $currentSponsorUsername = $uplineUser->sponsor_id;
-                    }
-                }
-            }
+            \App\Helpers\UserHelper::activateOnPurchase($receiver, $haveuser === 'notuser');
+            $receiver->refresh();
 
             /*
             |--------------------------------------------------------------------------
@@ -758,37 +722,9 @@ public function admintopup()
             }
 
             /* User Activation & Upline Count Updates */
-            if ($haveuser === 'notuser') {
-                $maxId = Order::max('active_id');
-                $newActiveId = $maxId ? $maxId + 1 : 1;
-
-                $userWalletActive->active_id = $newActiveId;
-                $userWalletActive->save();
-
-                $receiver->status = 1;
-                $receiver->activate_date = now();
-                $receiver->save();
-
-                if ($directUpline) {
-                    $directWallet = UserWallet::firstOrNew(['u_code' => $directUpline->id]);
-                    $directWallet->c9 = ($directWallet->c9 ?? 0) + 1;
-                    $directWallet->c10 = max(($directWallet->c10 ?? 0) - 1, 0);
-                    $directWallet->save();
-
-                    $currentSponsorUsername = $receiver->sponsor_id;
-
-                    while ($currentSponsorUsername) {
-                        $uplineUser = User::where('username', $currentSponsorUsername)->first();
-                        if (!$uplineUser) break;
-
-                        $uplineWallet = UserWallet::firstOrNew(['u_code' => $uplineUser->id]);
-                        $uplineWallet->c12 = ($uplineWallet->c12 ?? 0) + 1;
-                        $uplineWallet->save();
-
-                        $currentSponsorUsername = $uplineUser->sponsor_id;
-                    }
-                }
-            }
+            \App\Helpers\UserHelper::activateOnPurchase($receiver, $haveuser === 'notuser');
+            $receiver->refresh();
+            $userWalletActive = UserWallet::firstOrNew(['u_code' => $receiver->id]);
 
             $prefix = AdvanceInfo::where('label', 'user_gen_prefix')->value('value') ?? 'USER';
 

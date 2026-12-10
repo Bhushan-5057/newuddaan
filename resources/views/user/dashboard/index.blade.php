@@ -539,7 +539,10 @@
                                         // active, shows Active; anything else Inactive.
                                         $pkgBv = $packageBv ?? 0;
 
-                                        if ($pkgBv >= 1 && $pkgBv < 100) {
+                                        if ((int) Auth::user()->status !== 1) {
+                                            $statusLabel = 'Inactive';
+                                            $statusClass = 'bg-danger';
+                                        } elseif ($pkgBv >= 1 && $pkgBv < 100) {
                                             $statusLabel = 'Pending';
                                             $statusClass = 'bg-warning text-dark';
                                         } elseif ($pkgBv >= 100 || Auth::user()->status == 1) {

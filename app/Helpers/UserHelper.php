@@ -27,6 +27,90 @@ class UserHelper
     }
 
     /**
+     * Inactive IDs (status != 1) may see BV, but they cannot earn income
+     * until a purchase activates the account again.
+     */
+    public static function canEarnIncome($user): bool
+    {
+        if ($user === null) {
+            return false;
+        }
+
+        if (is_numeric($user)) {
+            $user = User::find((int) $user);
+        }
+
+        if (!$user) {
+            return false;
+        }
+
+        return (int) ($user->status ?? 0) === 1;
+    }
+
+    /**
+     * Activate a member after a successful purchase / topup.
+     *
+     * First purchase keeps the existing activation counters. A later purchase
+     * reactivates an inactive ID so they can earn again, without recounting
+     * the sponsor team.
+     */
+    public static function activateOnPurchase(User $receiver, bool $firstPurchase): void
+    {
+        $wallet = \App\Models\UserWallet::firstOrNew(['u_code' => $receiver->id]);
+
+        if ($firstPurchase) {
+            $maxId = Order::max('active_id');
+            $wallet->active_id = $maxId ? $maxId + 1 : 1;
+            $wallet->save();
+
+            $receiver->status = 1;
+            $receiver->activate_date = now();
+            $receiver->save();
+
+            $directUpline = User::where('username', $receiver->sponsor_id)
+                ->where('status', 1)
+                ->first();
+
+            if ($directUpline) {
+                $directWallet = \App\Models\UserWallet::firstOrNew(['u_code' => $directUpline->id]);
+                $directWallet->c9 = ($directWallet->c9 ?? 0) + 1;
+                $directWallet->c10 = max(($directWallet->c10 ?? 0) - 1, 0);
+                $directWallet->save();
+
+                $currentSponsorUsername = $receiver->sponsor_id;
+                while ($currentSponsorUsername) {
+                    $uplineUser = User::where('username', $currentSponsorUsername)->first();
+                    if (!$uplineUser) {
+                        break;
+                    }
+
+                    $uplineWallet = \App\Models\UserWallet::firstOrNew(['u_code' => $uplineUser->id]);
+                    $uplineWallet->c12 = ($uplineWallet->c12 ?? 0) + 1;
+                    $uplineWallet->save();
+
+                    $currentSponsorUsername = $uplineUser->sponsor_id;
+                }
+            }
+
+            return;
+        }
+
+        if ((int) ($receiver->status ?? 0) === 1) {
+            return;
+        }
+
+        if ((int) ($wallet->active_id ?? 0) === 0) {
+            $maxId = Order::max('active_id');
+            $wallet->active_id = $maxId ? $maxId + 1 : 1;
+            $wallet->save();
+        }
+
+        $receiver->status = 1;
+        $receiver->activate_date = now();
+        $receiver->save();
+    }
+
+    /**
      * Lifetime Pair Matching Income.
      * Combined left/right BV (topup + retopup + admin power):
      *   floor(min(L, R) / 10) × ₹100  (cap ₹200000)
